@@ -28,8 +28,8 @@ if (!g.includes('signingConfigs')) {
             if (System.getenv('SSP_KEYSTORE')) {
                 storeFile file(System.getenv('SSP_KEYSTORE'))
                 storePassword System.getenv('SSP_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('SSP_KEY_ALIAS')
-                keyPassword System.getenv('SSP_KEY_PASSWORD')
+                keyAlias (System.getenv('SSP_KEY_ALIAS')?.trim() ?: 'ssp')
+                keyPassword (System.getenv('SSP_KEY_PASSWORD')?.trim() ?: System.getenv('SSP_KEYSTORE_PASSWORD'))
             }
         }
     }

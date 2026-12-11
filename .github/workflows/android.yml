@@ -1,0 +1,91 @@
+# بناء تطبيق المدرس (APK موقّع) ونشره في صفحة الإصدارات
+# التشغيل: تبويب Actions ← «بناء تطبيق أندرويد» ← Run workflow
+# أو تلقائياً عند رفع وسم مثل v1.0.1
+name: بناء تطبيق أندرويد
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: تثبيت الحزم
+        run: npm ci
+
+      - name: بناء الواجهة
+        run: node build.js
+
+      - name: إنشاء مشروع أندرويد
+        run: |
+          npx cap add android
+          node android-patch.js
+
+      - name: إعداد الإشعارات (Firebase)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "✔ google-services.json"
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON غير مضبوط — سيُبنى التطبيق دون إشعارات فورية"
+          fi
+          npx cap sync android
+
+      - name: مفتاح التوقيع
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KS" ]; then echo "::error::ANDROID_KEYSTORE_BASE64 غير مضبوط"; exit 1; fi
+          printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/ssp.jks"
+
+      - name: بناء APK
+        working-directory: android
+        env:
+          SSP_KEYSTORE: ${{ runner.temp }}/ssp.jks
+          SSP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SSP_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SSP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: تجهيز الملف
+        id: v
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          cp android/app/build/outputs/apk/release/app-release.apk teacher-app.apk
+          ls -la teacher-app.apk
+
+      - name: نشر الإصدار
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          name: تطبيق المدرس ${{ steps.v.outputs.version }}
+          body: |
+            تطبيق المدرس — نظام الجدول المدرسي الشامل
+            التنزيل: teacher-app.apk
+          files: teacher-app.apk
+          make_latest: true

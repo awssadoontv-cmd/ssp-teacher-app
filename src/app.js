@@ -28,7 +28,7 @@
     let SCHED = store.get('sched', null);     // محتوى الجدول بعد فك التشفير
     let ITEMS = store.get('items', []);       // التبليغات بعد فك التشفير
     let READ = new Set(store.get('read', []));
-    let VIEW = 'me', DAY = null, FULL = store.get('full', { mode: 'class', pick: '' }), OPEN = null;
+    let VIEW = 'me', DAY = null, FULL = store.get('full', { mode: 'grid' }), OPEN = null;
     let syncing = false, lastSync = 0, updateInfo = null;
     const api = () => (AUTH && AUTH.server) || SERVER;
 
@@ -85,11 +85,12 @@
         store.set('auth', AUTH); store.set('since', 0); ITEMS = []; SCHED = null; READ = new Set(); saveAll();
         $('code').value = '';
         start(true);
-        setupPush(true);
+        setupPush(true).then(() => remStatus()).then(scheduleReminders);
     }
     function deviceName() { const ua = navigator.userAgent; const m = ua.match(/Android [\d.]+; ([^;)]+)/) || ua.match(/(iPhone|iPad)/); return (m ? m[1] : (isNative ? 'Android' : 'Browser')).slice(0, 60); }
     function wipe(msg) {
         AUTH = null; SCHED = null; ITEMS = []; READ = new Set(); store.wipe();
+        try { clearTimeout(webTimer); if (isNative && N.remCancelAll) N.remCancelAll(); } catch (e) { }
         showLogin(msg);
     }
 
@@ -121,6 +122,7 @@
             store.set('expired', !!r.expired);
             lastSync = Date.now(); store.set('lastSync', lastSync);
             saveAll();
+            if (newSched) scheduleReminders();
             if (manual || newAnn || newSched) render();
             if (!since && !manual) { /* أول مزامنة بعد الدخول: لا تنبيه */ }
             else if (newSched && !manual) toast('وصل جدول جديد');
@@ -200,45 +202,90 @@
         for (let p = 0; p < dp; p++) {
             const x = L.find(y => y.d === DAY && y.p === p);
             const s = slot(DAY, p); const cur = DAY === td && s && nowM >= s[0] && nowM < s[1];
-            rows.push(x ? `<div class="les ${cur ? 'cur' : ''}"><div class="n">${p + 1}</div><div class="b"><div class="sj">${esc(x.s)}</div><div class="cl">${esc(x.c)}</div></div><div class="tm">${tLabel(DAY, p)}</div></div>`
+            rows.push(x ? `<div class="les ${cur ? 'cur' : ''}"><div class="n" style="${cur ? '' : `background:${subjColor(x.s)[0]};color:${subjColor(x.s)[1]}`}">${p + 1}</div><div class="b"><div class="sj">${esc(x.s)}</div><div class="cl">${esc(x.c)}</div></div><div class="tm">${tLabel(DAY, p)}</div></div>`
                 : `<div class="les free"><div class="n" style="opacity:.5">${p + 1}</div><div class="b"><div class="sj">فراغ</div></div><div class="tm">${tLabel(DAY, p)}</div></div>`);
         }
         return `${todayCard}<div class="days">${tabs}</div><div class="card"><div class="ch"><b>${DAYS[DAY]}</b><span class="mut">${L.length} حصة أسبوعياً</span></div>${rows.join('')}</div>
             <div class="mut" style="text-align:center">آخر تحديث للجدول: ${new Date(SCHED.at).toLocaleString('ar-IQ', { dateStyle: 'medium', timeStyle: 'short' })}</div>`;
     }
 
+    // ---------------------------------------------------------------- ألوان المواد (ثابتة لكل مادة في كل الشاشات)
+    const PAL = [['#ede9fe', '#5b21b6'], ['#dbeafe', '#1e40af'], ['#dcfce7', '#166534'], ['#fef3c7', '#92400e'], ['#fce7f3', '#9d174d'], ['#cffafe', '#155e75'], ['#ffedd5', '#9a3412'], ['#e0e7ff', '#3730a3'], ['#d1fae5', '#065f46'], ['#fae8ff', '#86198f'], ['#fee2e2', '#991b1b'], ['#ecfccb', '#3f6212'], ['#e0f2fe', '#075985'], ['#f5f5f4', '#44403c']];
+    function subjColor(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return PAL[h % PAL.length]; }
+    const shortName = n => String(n || '').trim().split(/\s+/).slice(0, 2).join(' ');
+
+    // ---------------------------------------------------------------- الجدول الكامل (مرن: تكبير وتصغير وتمرير) + جدولي الأسبوعي
+    let ZOOMS = Object.assign({ grid: 0.7, mine: 1 }, store.get('zooms', {})), ZOOM = ZOOMS.grid;
+    const zmode = () => (FULL.mode === 'mine' ? 'mine' : 'grid');
     function allHtml() {
         if (!SCHED) return `<div class="card"><div class="empty">${ic.cal}لم يصل الجدول بعد.</div></div>`;
-        const isC = FULL.mode === 'class';
-        const opts = isC ? SCHED.classes.map(c => c.n) : SCHED.teachers.map(t => t.id);
-        let pick = FULL.pick && opts.includes(FULL.pick) ? FULL.pick : (isC ? (lessonsOf(AUTH.tid)[0] || {}).c || opts[0] : AUTH.tid);
-        if (isC && pick && !opts.includes(pick)) pick = opts[0];
-        const sel = `<select class="sel" onchange="SSPApp.pick(this.value)">${isC ? SCHED.classes.map(c => `<option ${c.n === pick ? 'selected' : ''}>${esc(c.n)}</option>`).join('')
-            : SCHED.teachers.slice().sort((a, b) => a.n.localeCompare(b.n, 'ar')).map(t => `<option value="${esc(t.id)}" ${t.id === pick ? 'selected' : ''}>${esc(t.n)}${t.id === AUTH.tid ? ' (أنا)' : ''}</option>`).join('')}</select>`;
-        const P = SCHED.periods;
-        let head = '<tr><th>اليوم</th>' + Array.from({ length: P }, (_, p) => `<th>${p + 1}</th>`).join('') + '</tr>';
-        let body = '';
+        const mode = zmode(); ZOOM = ZOOMS[mode];
+        const seg = `<div class="seg"><button class="${mode === 'grid' ? 'on' : ''}" onclick="SSPApp.mode('grid')">الجدول العام</button><button class="${mode === 'mine' ? 'on' : ''}" onclick="SSPApp.mode('mine')">جدولي الأسبوعي</button></div>`;
+        const tools = `<div class="zbar"><button onclick="SSPApp.zoom(-1)" aria-label="تصغير">−</button><span id="zv">${Math.round(ZOOM * 100)}%</span><button onclick="SSPApp.zoom(1)" aria-label="تكبير">+</button><button class="fit" onclick="SSPApp.zoom(0)">ملاءمة الشاشة</button></div>`;
+        return seg + tools + `<div class="big" id="big"><table class="bt" id="bt" style="zoom:${ZOOM}">${mode === 'grid' ? gridTable() : mineTable()}</table></div>
+            <div class="mut" style="margin-top:8px;text-align:center">${mode === 'grid' ? 'حرّك الجدول بإصبع واحد، وكبّره أو صغّره بإصبعين أو بالأزرار · حصصك بإطار ملوّن' : 'جدولك الأسبوعي كاملاً · كبّره أو صغّره بإصبعين'}</div>`;
+    }
+    function gridTable() {
+        const P = SCHED.periods, dp = d => (SCHED.dayPeriods || [])[d] || P;
+        let h1 = '<tr><th class="cn" rowspan="2">الشعبة</th>', h2 = '<tr>';
         for (let d = 0; d < 5; d++) {
-            body += `<tr><td class="d">${DAYS[d]}</td>`;
-            for (let p = 0; p < P; p++) {
-                if (p >= ((SCHED.dayPeriods || [])[d] || P)) { body += '<td class="x"></td>'; continue; }
-                if (isC) {
-                    const c = SCHED.classes.find(x => x.n === pick); const x = c && c.g[d][p];
-                    if (x === 'x') body += '<td class="x"></td>';
-                    else if (!x) body += '<td></td>';
-                    else body += `<td class="${x.t === AUTH.tid ? 'me' : ''}"><div class="s">${esc(x.s)}</div><div class="t">${esc(teacherName(x.t))}</div></td>`;
-                } else {
-                    const x = lessonsOf(pick).find(y => y.d === d && y.p === p);
-                    body += x ? `<td class="${pick === AUTH.tid ? 'me' : ''}"><div class="s">${esc(x.s)}</div><div class="t">${esc(x.c)}</div></td>` : '<td></td>';
-                }
+            h1 += `<th class="dh d${d}" colspan="${dp(d)}">${DAYS[d]}</th>`;
+            for (let p = 0; p < dp(d); p++) h2 += `<th class="ph ${p === dp(d) - 1 ? 'de' : ''}">${p + 1}</th>`;
+        }
+        let body = '';
+        for (const c of SCHED.classes) {
+            body += `<tr><th class="cn">${esc(c.n)}</th>`;
+            for (let d = 0; d < 5; d++) for (let p = 0; p < dp(d); p++) {
+                const x = c.g[d] && c.g[d][p], end = p === dp(d) - 1 ? ' de' : '';
+                if (x === 'x') body += `<td class="x${end}"></td>`;
+                else if (!x) body += `<td class="e${end}"></td>`;
+                else { const [bg, fg] = subjColor(x.s); body += `<td class="c${x.t === AUTH.tid ? ' me' : ''}${end}" style="background:${bg};color:${fg}"><b>${esc(x.s)}</b><i>${esc(shortName(teacherName(x.t)))}</i></td>`; }
             }
             body += '</tr>';
         }
-        return `<div class="seg"><button class="${isC ? 'on' : ''}" onclick="SSPApp.mode('class')">جدول شعبة</button><button class="${!isC ? 'on' : ''}" onclick="SSPApp.mode('teacher')">جدول مدرس</button></div>
-            ${sel}<div class="grid"><table>${head}${body}</table></div>
-            <div class="mut" style="margin-top:8px;text-align:center">اسحب الجدول أفقياً لرؤية كل الحصص · حصصك ملوّنة</div>`;
+        return `<thead>${h1}</tr>${h2}</tr></thead><tbody>${body}</tbody>`;
     }
+    function mineTable() {
+        const L = lessonsOf(AUTH.tid), P = SCHED.periods;
+        let h = '<thead><tr><th class="cn">اليوم</th>' + Array.from({ length: P }, (_, p) => `<th class="ph">الحصة ${p + 1}</th>`).join('') + '</tr></thead><tbody>';
+        for (let d = 0; d < 5; d++) {
+            const dp = (SCHED.dayPeriods || [])[d] || P;
+            h += `<tr><th class="cn">${DAYS[d]}</th>`;
+            for (let p = 0; p < P; p++) {
+                if (p >= dp) { h += '<td class="x"></td>'; continue; }
+                const x = L.find(y => y.d === d && y.p === p), t = tLabel(d, p);
+                if (!x) { h += `<td class="e"><small dir="ltr">${t}</small></td>`; continue; }
+                const [bg, fg] = subjColor(x.s);
+                h += `<td class="c" style="background:${bg};color:${fg}"><b>${esc(x.s)}</b><i>${esc(x.c)}</i>${t ? `<small dir="ltr">${t}</small>` : ''}</td>`;
+            }
+            h += '</tr>';
+        }
+        return h + '</tbody>';
+    }
+    function setZoom(z) {
+        ZOOM = Math.max(0.15, Math.min(2.5, Math.round(z * 100) / 100));
+        const t = $('bt'); if (t) t.style.zoom = ZOOM;
+        const v = $('zv'); if (v) v.textContent = Math.round(ZOOM * 100) + '%';
+        ZOOMS[zmode()] = ZOOM; store.set('zooms', ZOOMS);
+    }
+    function fitZoom() {
+        const b = $('big'), t = $('bt'); if (!b || !t) return;
+        t.style.zoom = 1; const w = t.scrollWidth; setZoom(Math.min(1.4, (b.clientWidth - 4) / w));
+    }
+    // تكبير بإصبعين داخل الجدول فقط
+    let pinch = null;
+    document.addEventListener('touchstart', e => {
+        const b = e.target.closest && e.target.closest('#big');
+        if (b && e.touches.length === 2) { const [a, c] = e.touches; pinch = { d: Math.hypot(a.clientX - c.clientX, a.clientY - c.clientY), z: ZOOM }; }
+    }, { passive: true });
+    document.addEventListener('touchmove', e => {
+        if (!pinch || e.touches.length !== 2) return;
+        e.preventDefault();
+        const [a, c] = e.touches; setZoom(pinch.z * Math.hypot(a.clientX - c.clientX, a.clientY - c.clientY) / pinch.d);
+    }, { passive: false });
+    document.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; }, { passive: true });
 
+    // ---------------------------------------------------------------- التبليغات: العنوان بلون مميز والنص كما كُتب تماماً
     const when = t => { const d = new Date(t), n = new Date(); const sameDay = d.toDateString() === n.toDateString(); return sameDay ? 'اليوم ' + d.toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('ar-IQ', { weekday: 'long', day: 'numeric', month: 'long' }); };
     function newsHtml() {
         if (OPEN) {
@@ -246,26 +293,123 @@
             if (!READ.has(x.id)) { READ.add(x.id); saveAll(); }
             const c = x.c;
             return `<button class="back" onclick="SSPApp.open(null)">${ic.back} التبليغات</button>
-                <div class="card"><div style="font-size:18px;font-weight:900;line-height:1.6">${esc(c.title)}</div>
-                <div class="mt" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${x.scope === 'me' ? '<span class="tag p">' + ic.lock + ' خاص بك</span>' : '<span class="tag">لكل المدرسين</span>'}<span class="tag">${esc(c.from || 'إدارة المدرسة')}</span><span class="tag">${when(x.at)}</span></div>
-                ${c.text ? `<div class="body">${linkify(esc(c.text))}</div>` : ''}
+                <div class="card ann-full"><h3 class="atitle">${esc(c.title)}</h3>
+                ${c.text ? `<div class="body" dir="auto">${linkify(esc(c.text))}</div>` : ''}
                 ${(c.links || []).map(l => `<a class="lnk" href="${esc(l.u)}" target="_blank" rel="noopener" onclick="return SSPApp.ext(this.href)">${ic.link} ${esc(l.t || l.u)}</a>`).join('')}
-                ${x.exp ? `<div class="mut" style="margin-top:12px">يبقى هذا التبليغ حتى ${new Date(x.exp).toLocaleDateString('ar-IQ', { day: 'numeric', month: 'long', year: 'numeric' })}</div>` : ''}</div>`;
+                <div class="mt">${x.scope === 'me' ? '<span class="tag p">' + ic.lock + ' خاص بك</span>' : ''}<span class="tag">${when(x.at)}</span></div></div>`;
         }
         if (!ITEMS.length) return `<div class="card"><div class="empty">${ic.inbox}لا توجد تبليغات بعد.<br>ستصلك هنا تبليغات الإدارة.</div></div>`;
-        return ITEMS.map(x => `<button class="ann ${READ.has(x.id) ? '' : 'unread'}" onclick="SSPApp.open('${esc(x.id)}')"><div class="tt">${esc(x.c.title)}</div>
-            ${x.c.text ? `<div class="mut" style="margin-top:4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${esc(x.c.text)}</div>` : ''}
-            <div class="mt">${x.scope === 'me' ? '<span class="tag p">خاص بك</span>' : ''}${(x.c.links || []).length ? `<span class="tag">${x.c.links.length} رابط</span>` : ''}<span class="tag">${when(x.at)}</span></div></button>`).join('');
+        return ITEMS.map(x => `<button class="ann ${READ.has(x.id) ? '' : 'unread'}" onclick="SSPApp.open('${esc(x.id)}')"><div class="tt atitle">${esc(x.c.title)}</div>
+            ${x.c.text ? `<div class="pv" dir="auto">${esc(x.c.text)}</div>` : ''}
+            <div class="mt">${x.scope === 'me' ? '<span class="tag p">خاص بك</span>' : ''}<span class="tag">${when(x.at)}</span></div></button>`).join('');
     }
     function linkify(s) { return s.replace(/(https?:\/\/[^\s<]+)/g, u => `<a href="${u}" target="_blank" rel="noopener" onclick="return SSPApp.ext(this.href)" style="color:var(--blue);word-break:break-all">${u}</a>`); }
+
+    // ---------------------------------------------------------------- تنبيه الحصة القادمة (محلي على الجهاز)
+    const REM_TYPES = [['bell', 'جرس المدرسة', 'نغمة جرس مميزة مع اهتزاز'], ['sound', 'صوت الإشعارات', 'صوت إشعارات الهاتف المعتاد مع اهتزاز'], ['vibrate', 'اهتزاز فقط', 'بلا صوت'], ['silent', 'إشعار صامت', 'يظهر في الشريط دون صوت أو اهتزاز']];
+    let REM = Object.assign({ on: true, type: 'bell', lead: 2 }, store.get('rem', {}));
+    let remInfo = { exact: null, perm: null, count: 0 };
+    function remLessons() {
+        // كل حصص المدرس مع وقت بدايتها (حسب التواقيت المرسلة من الإدارة)
+        if (!SCHED || !SCHED.times || !AUTH) return [];
+        return lessonsOf(AUTH.tid);
+    }
+    function remText(x, start) {
+        return { title: `حصتك بعد ${REM.lead === 1 ? 'دقيقة' : REM.lead === 2 ? 'دقيقتين' : REM.lead + ' دقائق'}`, body: `الحصة ${ORD[x.p] || x.p + 1} · ${x.s} · ${x.c} · ${hm(start)}` };
+    }
+    async function scheduleReminders() {
+        if (!isNative || !N.remSchedule) { webReminders(); return; }
+        try {
+            await N.remCancelAll();
+            remInfo.count = 0;
+            if (!REM.on) return;
+            const L = remLessons(); if (!L.length) return;
+            const T = SCHED.times, list = [];
+            if (T.mode === 'weekly') {
+                // دوام متناوب أسبوعياً: مواعيد محددة لأربعة أسابيع قادمة، وتتجدد عند كل فتح للتطبيق
+                const now = new Date();
+                for (let k = 0; k < 28; k++) {
+                    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k); const d = day.getDay(); if (d > 4) continue;
+                    for (const x of L.filter(y => y.d === d)) {
+                        const s = slot(d, x.p, day); if (!s) continue;
+                        const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, s[0] - REM.lead);
+                        if (at > now) list.push({ id: 8000 + list.length, ...remText(x, s[0]), at });
+                    }
+                }
+            } else {
+                for (const x of L) {
+                    const s = slot(x.d, x.p); if (!s) continue;
+                    let m = s[0] - REM.lead, wd = x.d + 1;  // Capacitor: الأحد = 1
+                    if (m < 0) { m += 1440; wd = wd === 1 ? 7 : wd - 1; }
+                    list.push({ id: 7000 + x.d * 20 + x.p, ...remText(x, s[0]), on: { weekday: wd, hour: Math.floor(m / 60), minute: m % 60 } });
+                }
+            }
+            remInfo.count = await N.remSchedule(list, REM.type);
+        } catch (e) { remInfo.count = 0; }
+    }
+    // نسخة الويب: تنبيه أثناء فتح التطبيق + إضافة الحصص إلى تقويم الهاتف بتنبيه قبل الحصة
+    let webTimer = null;
+    function webReminders() {
+        clearTimeout(webTimer);
+        if (!REM.on || !SCHED || !SCHED.times) return;
+        const now = new Date(), td = now.getDay(); if (td > 4) return;
+        const nowM = now.getHours() * 60 + now.getMinutes();
+        const next = remLessons().filter(x => x.d === td).map(x => ({ x, s: slot(td, x.p) })).filter(o => o.s && o.s[0] - REM.lead > nowM).sort((a, b) => a.s[0] - b.s[0])[0];
+        if (!next) return;
+        const ms = ((next.s[0] - REM.lead) - nowM) * 60e3 - now.getSeconds() * 1000;
+        webTimer = setTimeout(async () => {
+            const t = remText(next.x, next.s[0]);
+            try { if ('Notification' in window && Notification.permission === 'granted') { const reg = await navigator.serviceWorker.ready; reg.showNotification(t.title, { body: t.body, icon: 'icon-192.png', lang: 'ar', dir: 'rtl', tag: 'lesson', vibrate: REM.type === 'silent' ? [] : [300, 120, 300], silent: REM.type === 'silent' || REM.type === 'vibrate' }); } else toast(t.title + ' — ' + t.body); } catch (e) { toast(t.title); }
+            if (navigator.vibrate && REM.type !== 'silent') navigator.vibrate([300, 120, 300]);
+            webReminders();
+        }, Math.max(1000, ms));
+    }
+    function icsExport() {
+        const L = remLessons(); if (!L.length) return toast('لا توجد أوقات للحصص في الجدول');
+        const T = SCHED.times, pad = n => String(n).padStart(2, '0'), BY = ['SU', 'MO', 'TU', 'WE', 'TH'];
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+        const fmt = (dt, m) => `${dt.getFullYear()}${pad(dt.getMonth() + 1)}${pad(dt.getDate())}T${pad(Math.floor(m / 60))}${pad(m % 60)}00`;
+        const escI = s => String(s).replace(/[\;,]/g, c => '\\' + c).replace(/\n/g, '\\n');
+        const ev = [];
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        for (const x of L) {
+            const shifts = T.mode === 'weekly' ? [0, 7] : [0];
+            for (const off of shifts) {
+                const dt = new Date(today); dt.setDate(dt.getDate() + ((x.d - dt.getDay() + 7) % 7) + off);
+                const s = slot(x.d, x.p, dt); if (!s) continue;
+                ev.push(['BEGIN:VEVENT', `UID:ssp-${AUTH.tid}-${x.d}-${x.p}-${off}@ssp`, `DTSTAMP:${stamp}Z`, `DTSTART:${fmt(dt, s[0])}`, `DTEND:${fmt(dt, s[1])}`,
+                    `RRULE:FREQ=WEEKLY;${T.mode === 'weekly' ? 'INTERVAL=2;' : ''}BYDAY=${BY[x.d]}`, `SUMMARY:${escI(x.s + ' — ' + x.c)}`, `DESCRIPTION:${escI('الحصة ' + (ORD[x.p] || x.p + 1))}`,
+                    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escI('حصتك القادمة: ' + x.s)}`, `TRIGGER:-PT${REM.lead}M`, 'END:VALARM', 'END:VEVENT'].join('\r\n'));
+            }
+        }
+        const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SSP//Teacher App//AR', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:' + escI('حصصي — ' + ((SCHED && SCHED.school) || '')), ...ev, 'END:VCALENDAR'].join('\r\n');
+        if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) { location.href = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics); return; }
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = 'حصصي.ics'; document.body.appendChild(a); a.click(); a.remove();
+    }
+    async function remStatus() {
+        if (!isNative || !N.remExact) return;
+        try { remInfo.exact = await N.remExact(); remInfo.perm = await N.remPerm(false); } catch (e) { }
+    }
 
     function accHtml() {
         const pushOn = store.get('push', false);
         const ls = store.get('lastSync', 0);
-        return `<div class="card"><div style="display:flex;align-items:center;gap:12px"><div style="width:52px;height:52px;border-radius:16px;background:var(--tb);color:var(--t);display:grid;place-items:center;font-size:22px;font-weight:900">${esc((AUTH.name || '؟').trim().charAt(0))}</div>
+        const hasTimes = !!(SCHED && SCHED.times);
+        const remCard = `<div class="card"><div class="ch"><b>⏰ تنبيه الحصة القادمة</b><label class="sw"><input type="checkbox" ${REM.on ? 'checked' : ''} onchange="SSPApp.rem('on',this.checked)"><span></span></label></div>
+            ${!hasTimes ? '<div class="note" style="margin:0">لم تضبط الإدارة أوقات الحصص في الجدول بعد، لذلك لا يمكن التنبيه. سيعمل تلقائياً عند وصول جدول فيه التواقيت.</div>' : `
+            <div class="mut" style="margin-bottom:8px">يصلك تنبيه قبل بداية كل حصة من حصصك، حسب الوقت المكتوب أمامها في الجدول.</div>
+            <div class="lbl">قبل بداية الحصة بـ</div>
+            <div class="chips">${[1, 2, 3, 5].map(n => `<button class="${REM.lead === n ? 'on' : ''}" onclick="SSPApp.rem('lead',${n})">${n === 1 ? 'دقيقة' : n === 2 ? 'دقيقتين' : n + ' دقائق'}</button>`).join('')}</div>
+            <div class="lbl">نوع التنبيه</div>
+            <div class="opts">${REM_TYPES.map(([k, l, d]) => `<button class="${REM.type === k ? 'on' : ''}" onclick="SSPApp.rem('type','${k}')"><b>${l}</b><small>${d}</small></button>`).join('')}</div>
+            <div class="rowb"><button class="back" style="margin:0" onclick="SSPApp.remTest()">تجربة التنبيه</button>${isNative ? `<span class="mut">${REM.on ? `منبهات مضبوطة: ${remInfo.count}` : 'متوقف'}</span>` : ''}</div>
+            ${isNative && remInfo.exact === 'denied' ? '<div class="note">ليصل التنبيه في وقته بالضبط اسمح للتطبيق بـ «المنبهات والتذكيرات». <button class="back" style="margin:6px 0 0" onclick="SSPApp.remExact()">فتح الإعداد</button></div>' : ''}
+            ${!isNative ? `<div class="note">في نسخة الويب يصل التنبيه والتطبيق مفتوح فقط. ليصلك دائماً حتى والهاتف مقفل، أضف حصصك إلى تقويم الهاتف بتنبيه قبل كل حصة:<button class="btn" style="margin-top:8px;padding:11px;font-size:14px" onclick="SSPApp.ics()">إضافة حصصي إلى تقويم الهاتف</button></div>` : ''}`}</div>`;
+        return `<div class="card me-card"><div style="display:flex;align-items:center;gap:12px"><div class="avatar">${esc((AUTH.name || '؟').trim().charAt(0))}</div>
             <div><div style="font-weight:900;font-size:17px">${esc(AUTH.name || 'مدرس')}</div><div class="mut">${esc((SCHED && SCHED.school) || AUTH.school || '')}</div></div></div></div>
+            ${remCard}
             <div class="card">
-                <div class="row"><div><b>الإشعارات الفورية</b><div class="mut">تنبيه عند وصول تبليغ أو جدول جديد</div></div><label class="sw"><input type="checkbox" ${pushOn ? 'checked' : ''} onchange="SSPApp.push(this.checked)"><span></span></label></div>
+                <div class="row"><div><b>إشعارات التبليغات</b><div class="mut">تنبيه عند وصول تبليغ أو جدول جديد</div></div><label class="sw"><input type="checkbox" ${pushOn ? 'checked' : ''} onchange="SSPApp.push(this.checked)"><span></span></label></div>
                 <div class="row"><div><b>آخر مزامنة</b><div class="mut">${ls ? new Date(ls).toLocaleString('ar-IQ') : '—'}</div></div><button class="back" style="margin:0" onclick="SSPApp.sync()">تحديث الآن</button></div>
                 <div class="row"><div><b>إصدار التطبيق</b><div class="mut">${VERSION}${isNative ? ' · أندرويد' : ' · ويب'}</div></div>${isNative && GH_REPO ? '<button class="back" style="margin:0" onclick="SSPApp.checkUpdate(true)">التحقق من التحديث</button>' : ''}</div>
             </div>
@@ -274,7 +418,6 @@
                 <button class="btn g" style="color:var(--red);border-color:#fecaca" onclick="SSPApp.logout()">تسجيل الخروج من هذا الجهاز</button></div>
             <div class="mut" style="text-align:center;font-size:11px">نظام الجدول المدرسي الشامل — تصميم وبرمجة: الدكتور أوس سعدون العزاوي</div>`;
     }
-
 
     // ---------------------------------------------------------------- الإشعارات
     async function setupPush(ask) {
@@ -316,10 +459,25 @@
     // ---------------------------------------------------------------- واجهة عامة للأزرار
     window.SSPApp = {
         day(d) { DAY = d; render(); },
-        mode(m) { FULL.mode = m; FULL.pick = ''; store.set('full', FULL); render(); },
-        pick(v) { FULL.pick = v; store.set('full', FULL); render(); },
+        mode(m) { FULL.mode = m; store.set('full', FULL); render(); },
+        zoom(k) { if (k === 0) fitZoom(); else setZoom(ZOOM * (k > 0 ? 1.2 : 1 / 1.2)); },
+        async rem(k, v) {
+            REM[k] = v; store.set('rem', REM);
+            if (k === 'on' && v && isNative) { await N.remPerm(true); await remStatus(); }
+            if (k === 'on' && v && !isNative && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+            await scheduleReminders(); render();
+        },
+        async remTest() {
+            const L = remLessons(); const x = L[0] || { p: 0, s: 'الرياضيات', c: 'الشعبة' }; const s = (L[0] && slot(x.d, x.p)) || [480, 525];
+            const t = remText(x, s[0]);
+            if (isNative) { await N.remPerm(true); await N.remTest(t, REM.type); toast('سيصل التنبيه خلال ثوانٍ'); }
+            else { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); try { const reg = await navigator.serviceWorker.ready; await reg.showNotification(t.title, { body: t.body, icon: 'icon-192.png', lang: 'ar', dir: 'rtl' }); } catch (e) { toast(t.title + ' — ' + t.body); } if (navigator.vibrate) navigator.vibrate([300, 120, 300]); }
+        },
+        async remExact() { await N.remExactOpen(); setTimeout(async () => { await remStatus(); await scheduleReminders(); render(); }, 1500); },
+        ics: () => icsExport(),
         open(id) { OPEN = id; render(); },
         sync: () => sync(true),
+        sched: () => scheduleReminders(),
         ext(u) { if (isNative) { N.openUrl(u); return false; } return true; },
         async push(on) {
             if (on) { const ok = await setupPush(true); if (!ok) { toast(isNative ? 'اسمح للتطبيق بالإشعارات من إعدادات الهاتف' : 'الإشعارات غير متاحة على هذا المتصفح'); store.set('push', false); render(); } else toast('فُعّلت الإشعارات ✓'); }
@@ -348,7 +506,8 @@
         navigator.serviceWorker.register('sw.js').catch(() => { });
         navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'sync') sync(false); });
     }
-    if (N && N.onResume) N.onResume(() => { if (AUTH && Date.now() - lastSync > 5 * 60e3) sync(false); });
-    if (AUTH) { start(false); setupPush(false); checkUpdate(false); }
+    if (N && N.onResume) N.onResume(() => { if (AUTH && Date.now() - lastSync > 5 * 60e3) sync(false); if (AUTH) remStatus().then(scheduleReminders); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && AUTH && !isNative) webReminders(); });
+    if (AUTH) { start(false); setupPush(false); checkUpdate(false); remStatus().then(scheduleReminders); }
     else showLogin();
 })();

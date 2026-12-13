@@ -2,6 +2,6 @@
   "appId": "iq.ssp.teacher",
   "appName": "تطبيق المدرس",
   "webDir": "www",
-  "android": { "allowMixedContent": false, "backgroundColor": "#0f766e" },
+  "android": { "allowMixedContent": false, "backgroundColor": "#5b21b6" },
   "plugins": { "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] } }
 }

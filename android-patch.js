@@ -5,7 +5,7 @@ const pkg = require('./package.json');
 function copyDir(src, dst) { for (const f of fs.readdirSync(src)) { const s = path.join(src, f), d = path.join(dst, f); if (fs.statSync(s).isDirectory()) { fs.mkdirSync(d, { recursive: true }); copyDir(s, d); } else fs.copyFileSync(s, d); } }
 copyDir(path.join(__dirname, 'android-res'), RES);
 // خلفية الأيقونة المتكيفة + لون الإشعار
-fs.writeFileSync(path.join(RES, 'values/ic_launcher_background.xml'), '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0F766E</color>\n    <color name="ssp_teal">#0F766E</color>\n</resources>\n');
+fs.writeFileSync(path.join(RES, 'values/ic_launcher_background.xml'), '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#6D28D9</color>\n    <color name="ssp_teal">#6D28D9</color>\n</resources>\n');
 // إشعارات Firebase: أيقونة بيضاء + القناة الافتراضية
 const mf = path.join(MAIN, 'AndroidManifest.xml');
 let m = fs.readFileSync(mf, 'utf8');
